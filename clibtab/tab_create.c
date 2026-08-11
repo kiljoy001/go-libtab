@@ -37,6 +37,8 @@
 
 int tab_rowmap_insert(Tab *t, Ndbtuple *chain);
 int tab_rowmap_rehash(Tab *t, Ndbtuple *chain);
+int tab_rowmap_rehash_row(Tab *t, TabRow *self);
+int tab_rowmap_insert_found(Tab *t, Ndbtuple *chain, TabRow **found);
 
 static int
 schema_type_ok(const char *type)
@@ -257,7 +259,7 @@ tab_add_row(Tab *t, const char *head_attr, const char *head_val)
 {
 	Ndbtuple *chain;
 	int ins, i;
-	TabRow *r;
+	TabRow *r, *dup;
 	TabCol *schema_col;
 
 	tab_clearerror();
@@ -286,21 +288,22 @@ tab_add_row(Tab *t, const char *head_attr, const char *head_val)
 		tab_seterror("tab_add_row: ndbnew failed");
 		return nil;
 	}
-	ins = tab_rowmap_insert(t, chain);
+	dup = nil;
+	ins = tab_rowmap_insert_found(t, chain, &dup);
 	if(ins < 0){
 		ndbfree(chain);
 		return nil;
 	}
 	if(ins == 0){
-		/* Already-present row.  Return the existing one. */
+		/* Already-present row. already_present() inside
+		 * tab_rowmap_insert_found() just matched it in the bucket
+		 * chain, so take that rather than re-finding it by walking
+		 * t->rows[]: every row after the first that shares a head
+		 * value lands here, and sigil's store_commit keys every
+		 * paragraph of a file on the same path. */
 		ndbfree(chain);
-		for(i = 0; i < t->nrows; i++){
-			if(tab_row_cell(t->rows[i]->chain, head_attr) != nil &&
-			   strcmp(tab_row_cell(t->rows[i]->chain, head_attr),
-			          head_val) == 0){
-				return t->rows[i];
-			}
-		}
+		if(dup != nil)
+			return dup;
 		tab_seterror("tab_add_row: dedup but cannot locate match");
 		return nil;
 	}
@@ -368,7 +371,7 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 			return -1;
 		}
 		last->entry = newtup;
-		rh = tab_rowmap_rehash(t, r->chain);
+		rh = tab_rowmap_rehash_row(t, r);
 		if(rh == 0){
 			t->dirty = 1;
 			return 0;
@@ -394,7 +397,7 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 		tup->val = tup->valbuf;
 	}
 	ndbsetval(tup, (char *)store, strlen(store));
-	rh = tab_rowmap_rehash(t, r->chain);
+	rh = tab_rowmap_rehash_row(t, r);
 	if(rh == 0){
 		t->dirty = 1;
 		free(saved_inline);
@@ -445,7 +448,7 @@ tab_clear(Tab *t, TabRow *r, const char *col)
 	*link = victim->entry;
 	victim->entry = nil;
 
-	rh = tab_rowmap_rehash(t, r->chain);
+	rh = tab_rowmap_rehash_row(t, r);
 	if(rh == 0){
 		t->dirty = 1;
 		ndbfree(victim);
