@@ -38,13 +38,14 @@ tab_iter(Tab *t)
 	it->idx = 0;
 	it->col = nil;
 	it->value = nil;
+	it->value_is_nil = 0;
 	return it;
 }
 
 TabRow *
 tab_iter_next(TabIter *it)
 {
-	const char *cell;
+	Ndbtuple *cell;
 	TabRow *r;
 
 	if(it == nil)
@@ -54,11 +55,11 @@ tab_iter_next(TabIter *it)
 		if(tab_row_is_nil(it->t, r))
 			continue;
 		if(it->col != nil){
-			cell = tab_row_cell(r->chain, it->col);
-			if(tab_cell_is_nil(cell)){
-				if(!tab_cell_is_nil(it->value))
+			cell = tab_row_tuple(r->chain, it->col);
+			if(tab_tuple_is_nil(cell)){
+				if(!it->value_is_nil)
 					continue;
-			}else if(strcmp(cell, it->value) != 0)
+			}else if(it->value_is_nil || strcmp(cell->val, it->value) != 0)
 				continue;
 		}
 		it->idx++;

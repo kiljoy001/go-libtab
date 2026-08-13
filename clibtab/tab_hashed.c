@@ -110,6 +110,7 @@ mutate_cell(Tab *t, Ndbtuple *chain, const char *col, const char *newval)
 {
 	Ndbtuple *tup;
 	char *saved_inline, *saved_heap;
+	ulong saved_ptr;
 	int rh;
 
 	tup = find_tuple(chain, col);
@@ -142,6 +143,7 @@ mutate_cell(Tab *t, Ndbtuple *chain, const char *col, const char *newval)
 	 * heap with tup->val pointing there. */
 	saved_inline = nil;
 	saved_heap = nil;
+	saved_ptr = tup->ptr;
 	if(tup->val == tup->valbuf){
 		saved_inline = strdup(tup->valbuf);
 		if(saved_inline == nil){
@@ -154,6 +156,7 @@ mutate_cell(Tab *t, Ndbtuple *chain, const char *col, const char *newval)
 	}
 
 	ndbsetval(tup, (char *)newval, strlen(newval));
+	tab_tuple_mark_nil(tup, 0);
 
 	rh = tab_rowmap_rehash(t, chain);
 	if(rh == 0){
@@ -173,6 +176,7 @@ mutate_cell(Tab *t, Ndbtuple *chain, const char *col, const char *newval)
 		ndbsetval(tup, saved_inline, strlen(saved_inline));
 		free(saved_inline);
 	}
+	tup->ptr = saved_ptr;
 	return -1;
 }
 

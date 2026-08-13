@@ -30,6 +30,7 @@ typedef struct Tab Tab;
 typedef struct TabRow TabRow;
 typedef struct TabIter TabIter;
 typedef struct TabSchema TabSchema;
+typedef struct TabWriter TabWriter;
 
 /* Column spec for tab_create.  All fields except `name` are
  * optional; pass nil to omit.  `type` is the schema-declared type
@@ -55,8 +56,9 @@ Tab *tab_create(const char *path, const char *schema_name,
  * tab_set_signed.  Returns nil on failure (OOM, dedup-mismatch). */
 TabRow *tab_add_row(Tab *t, const char *head_attr, const char *head_val);
 
-/* Set or create an untyped (plain text) cell.  Returns 0 on success,
- * -1 on collision or error. */
+/* Set or create an untyped (plain text) cell.  nil `value` means semantic
+ * nil; the literal string "nil" is ordinary text and round-trips.  Returns
+ * 0 on success, -1 on collision or error. */
 int tab_set(Tab *t, TabRow *r, const char *col, const char *value);
 
 /* Remove a non-identity cell from a row.  Missing cells are already
@@ -66,6 +68,25 @@ int tab_clear(Tab *t, TabRow *r, const char *col);
 /* Remove a row by collapsing it into the table's canonical nil row.
  * The row pointer is invalid after a successful call. */
 int tab_remove_row(Tab *t, TabRow *r);
+
+/* Streaming writer for bulk table creation.  This is additive to the
+ * in-memory Tab API: it writes finalized rows to a temporary file as the
+ * caller advances, keeps only a row-hash dedup set plus the current row, and
+ * atomically renames the temp file at commit.
+ *
+ * tab_writer_add_row() starts a new current row and finalizes the previous
+ * one.  tab_writer_set() writes untyped/plain cells only, and
+ * tab_writer_clear() only affects that current row.  A finalized row cannot
+ * be revised.  Call tab_writer_commit() to publish the file;
+ * tab_writer_close() frees resources and discards any uncommitted temp file. */
+TabWriter *tab_writer_create(const char *path, const char *schema_name,
+                             const TabColSpec *cols, int ncols);
+int tab_writer_add_row(TabWriter *w, const char *head_attr,
+                       const char *head_val);
+int tab_writer_set(TabWriter *w, const char *col, const char *value);
+int tab_writer_clear(TabWriter *w, const char *col);
+int tab_writer_commit(TabWriter *w);
+void tab_writer_close(TabWriter *w);
 
 /* Open a libtab file.  Reads the file, parses the schema= tuple if
  * present, and prepares for iteration.  Returns nil on failure;
@@ -141,8 +162,9 @@ TabRow *tab_iter_next(TabIter *it);
 void tab_iter_close(TabIter *it);
 
 /* Row access.  Returns the cell text for `col` in `r`, or nil if the
- * column is absent from the row.  Plain-text cells are returned
- * verbatim; typed cells return their on-disk tagged form.  Use
+ * column is absent or semantically nil.  Plain-text cells are returned
+ * verbatim, including the literal string "nil"; typed cells return their
+ * on-disk tagged form.  Use
  * tab_verify_hash / tab_verify_signed for typed-column semantics. */
 const char *tab_get(TabRow *r, const char *col);
 

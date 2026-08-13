@@ -18,7 +18,9 @@
  * order tab_open observed them — minus any dedup'd duplicates).  Each
  * row's head is its first tuple in chain order; remaining tuples
  * indent with one '\t'.  Values that are empty strings emit as
- * `attr=` with nothing after.
+ * `attr=` with nothing after.  Plain-text row values use native ndb
+ * quoting when that is enough, and a private libtab text64 carrier
+ * when native ndb cannot safely represent the bytes.
  *
  * Comments on disk are lost on round-trip — libndb's parser doesn't
  * preserve them.  Schemas with no rows still emit the schema= entry
@@ -52,79 +54,24 @@ buf_append(char **buf, int *len, int *cap, const char *p, int n)
 }
 
 static int
-buf_append_str(char **buf, int *len, int *cap, const char *s)
-{
-	return buf_append(buf, len, cap, s, strlen(s));
-}
-
-static int
 buf_append_c(char **buf, int *len, int *cap, char c)
 {
 	return buf_append(buf, len, cap, &c, 1);
 }
 
-/* Emit `attr=val`, where val is the literal text.  No quoting yet —
- * libndb's parser handles unquoted whitespace-free values, which is
- * what every cell in our schema-bound tables looks like.  Cells with
- * embedded whitespace are not supported by the current write path;
- * they're not supported by the read path either (tab-separated TSV
- * canonical form), so the symmetry is correct. */
+struct Sbuf {
+	char **buf;
+	int *len;
+	int *cap;
+};
+
 static int
-emit_kv(char **buf, int *len, int *cap, const char *attr, const char *val)
+emit_to_sbuf(void *arg, const char *p, int n)
 {
-	if(buf_append_str(buf, len, cap, attr) < 0) return -1;
-	if(buf_append_c(buf, len, cap, '=') < 0) return -1;
-	if(val != nil && *val != 0){
-		if(buf_append_str(buf, len, cap, val) < 0) return -1;
-	}
-	return 0;
-}
+	struct Sbuf *s;
 
-/* Emit the schema= entry plus all column declarations.  Each column
- * lands on its own continuation line. */
-static int
-emit_schema(Tab *t, char **buf, int *len, int *cap)
-{
-	int i, j;
-
-	if(emit_kv(buf, len, cap, "schema", t->schema.name) < 0) return -1;
-	if(buf_append_c(buf, len, cap, '\n') < 0) return -1;
-
-	for(i = 0; i < t->schema.ncols; i++){
-		TabCol *c = &t->schema.cols[i];
-		if(buf_append_c(buf, len, cap, '\t') < 0) return -1;
-		if(emit_kv(buf, len, cap, "col", c->name) < 0) return -1;
-		if(c->type != nil){
-			if(buf_append_c(buf, len, cap, ' ') < 0) return -1;
-			if(emit_kv(buf, len, cap, "type", c->type) < 0) return -1;
-		}
-		for(j = 0; j < c->nattrs; j++){
-			if(buf_append_c(buf, len, cap, ' ') < 0) return -1;
-			if(emit_kv(buf, len, cap, c->attrs[j].key,
-				c->attrs[j].val) < 0) return -1;
-		}
-		if(buf_append_c(buf, len, cap, '\n') < 0) return -1;
-	}
-	return 0;
-}
-
-/* Emit one row.  First tuple in the chain is the head (left margin);
- * the rest indent with a single '\t'. */
-static int
-emit_row(Ndbtuple *chain, char **buf, int *len, int *cap)
-{
-	Ndbtuple *tp;
-	int first = 1;
-
-	for(tp = chain; tp != nil; tp = tp->entry){
-		if(!first){
-			if(buf_append_c(buf, len, cap, '\t') < 0) return -1;
-		}
-		if(emit_kv(buf, len, cap, tp->attr, tp->val) < 0) return -1;
-		if(buf_append_c(buf, len, cap, '\n') < 0) return -1;
-		first = 0;
-	}
-	return 0;
+	s = arg;
+	return buf_append(s->buf, s->len, s->cap, p, n);
 }
 
 /* Build the full serialised text into a freshly-allocated NUL-
@@ -137,6 +84,7 @@ tab_serialize(Tab *t, int *outlen)
 	char *buf = nil;
 	int len = 0, cap = 0;
 	int i;
+	struct Sbuf sbuf;
 
 	tab_clearerror();
 	if(t == nil){
@@ -144,7 +92,11 @@ tab_serialize(Tab *t, int *outlen)
 		return nil;
 	}
 
-	if(emit_schema(t, &buf, &len, &cap) < 0)
+	sbuf.buf = &buf;
+	sbuf.len = &len;
+	sbuf.cap = &cap;
+
+	if(tab_emit_schema(&t->schema, emit_to_sbuf, &sbuf) < 0)
 		goto fail;
 	if(buf_append_c(&buf, &len, &cap, '\n') < 0)
 		goto fail;
@@ -152,7 +104,7 @@ tab_serialize(Tab *t, int *outlen)
 	for(i = 0; i < t->nrows; i++){
 		if(tab_row_is_nil(t, t->rows[i]))
 			continue;
-		if(emit_row(t->rows[i]->chain, &buf, &len, &cap) < 0)
+		if(tab_emit_row(t->rows[i]->chain, emit_to_sbuf, &sbuf) < 0)
 			goto fail;
 		if(buf_append_c(&buf, &len, &cap, '\n') < 0)
 			goto fail;

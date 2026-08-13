@@ -9,8 +9,8 @@
 
 #include "tab_internal.h"
 
-const char *
-tab_row_cell(Ndbtuple *head, const char *col)
+Ndbtuple *
+tab_row_tuple(Ndbtuple *head, const char *col)
 {
 	Ndbtuple *t;
 
@@ -18,18 +18,44 @@ tab_row_cell(Ndbtuple *head, const char *col)
 		return nil;
 	for(t = head; t != nil; t = t->entry){
 		if(strcmp(t->attr, col) == 0)
-			return t->val;
+			return t;
 	}
 	return nil;
 }
 
 const char *
+tab_row_cell(Ndbtuple *head, const char *col)
+{
+	Ndbtuple *t;
+
+	t = tab_row_tuple(head, col);
+	return t != nil ? t->val : nil;
+}
+
+int
+tab_tuple_is_nil(Ndbtuple *t)
+{
+	return t == nil || (t->ptr & TabTupleNil) != 0;
+}
+
+void
+tab_tuple_mark_nil(Ndbtuple *t, int is_nil)
+{
+	if(t == nil)
+		return;
+	if(is_nil)
+		t->ptr |= TabTupleNil;
+	else
+		t->ptr &= ~TabTupleNil;
+}
+
+const char *
 tab_get(TabRow *r, const char *col)
 {
-	const char *v;
+	Ndbtuple *t;
 
 	if(r == nil)
 		return nil;
-	v = tab_row_cell(r->chain, col);
-	return tab_cell_is_nil(v) ? nil : v;
+	t = tab_row_tuple(r->chain, col);
+	return tab_tuple_is_nil(t) ? nil : t->val;
 }

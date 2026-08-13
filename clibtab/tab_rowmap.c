@@ -6,8 +6,9 @@
  *
  *	cell0 \t cell1 \t … \t celln
  *
- * A semantic nil cell — whether the on-disk row omits the column or writes
- * nil — contributes a single null byte (\0) where its value would go.
+ * A semantic nil cell contributes a single null byte (\0) where its value
+ * would go.  Missing cells are nil; loaded or API-created tuple cells can
+ * also be marked nil in Ndbtuple.ptr so the literal text "nil" remains data.
  * Two rows hash the same iff they have the same
  * (schema-ordered) cells.
  *
@@ -26,7 +27,7 @@ enum {
 int
 tab_cell_is_nil(const char *val)
 {
-	return val == nil || strcmp((char*)val, "nil") == 0;
+	return val == nil;
 }
 
 static int
@@ -37,7 +38,7 @@ chain_is_nil(Tab *t, Ndbtuple *chain)
 	if(t == nil || chain == nil || t->schema.ncols <= 0)
 		return 0;
 	for(i = 0; i < t->schema.ncols; i++)
-		if(!tab_cell_is_nil(tab_row_cell(chain, t->schema.cols[i].name)))
+		if(!tab_tuple_is_nil(tab_row_tuple(chain, t->schema.cols[i].name)))
 			return 0;
 	return 1;
 }
@@ -77,13 +78,13 @@ static uint8_t *
 canonical_bytes(Tab *t, Ndbtuple *chain, int *lenout)
 {
 	int i, total, off, vlen;
-	const char *val;
+	Ndbtuple *tp;
 	uint8_t *buf;
 
 	total = 0;
 	for(i = 0; i < t->schema.ncols; i++){
-		val = tab_row_cell(chain, t->schema.cols[i].name);
-		total += tab_cell_is_nil(val) ? 1 : (int)strlen(val);
+		tp = tab_row_tuple(chain, t->schema.cols[i].name);
+		total += tab_tuple_is_nil(tp) ? 1 : (int)strlen(tp->val);
 		if(i + 1 < t->schema.ncols)
 			total++;	/* tab separator */
 	}
@@ -96,10 +97,10 @@ canonical_bytes(Tab *t, Ndbtuple *chain, int *lenout)
 	}
 	off = 0;
 	for(i = 0; i < t->schema.ncols; i++){
-		val = tab_row_cell(chain, t->schema.cols[i].name);
-		if(!tab_cell_is_nil(val)){
-			vlen = strlen(val);
-			memcpy(buf + off, val, vlen);
+		tp = tab_row_tuple(chain, t->schema.cols[i].name);
+		if(!tab_tuple_is_nil(tp)){
+			vlen = strlen(tp->val);
+			memcpy(buf + off, tp->val, vlen);
 			off += vlen;
 		}else{
 			buf[off++] = 0;	/* null cell */
@@ -434,8 +435,9 @@ tab_search(Tab *t, const char *col, const char *value)
 	it->t = t;
 	it->idx = 0;
 	it->col = strdup((char *)col);
-	it->value = strdup((char *)(value != nil ? value : "nil"));
-	if(it->col == nil || it->value == nil){
+	it->value_is_nil = value == nil;
+	it->value = value != nil ? strdup((char *)value) : nil;
+	if(it->col == nil || (value != nil && it->value == nil)){
 		tab_seterror("tab_search: out of memory");
 		free(it->col);
 		free(it->value);

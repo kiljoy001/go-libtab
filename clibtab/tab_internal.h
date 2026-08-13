@@ -98,12 +98,23 @@ struct TabIter {
 	 * Nil col == unfiltered scan. */
 	char *col;
 	char *value;
+	int value_is_nil;
+};
+
+enum {
+	/* Ndbtuple.ptr is explicitly reserved for applications.  Libtab
+	 * uses one bit to distinguish semantic nil from the literal text
+	 * "nil", which must now round-trip as ordinary data. */
+	TabTupleNil = 1UL<<0,
 };
 
 /* Internal helper: fetch a cell value from an Ndbtuple chain by column.
  * Used by tab_get (public) and the canonical-form builder. */
+Ndbtuple *tab_row_tuple(Ndbtuple *head, const char *col);
 const char *tab_row_cell(Ndbtuple *head, const char *col);
 int tab_cell_is_nil(const char *val);
+int tab_tuple_is_nil(Ndbtuple *t);
+void tab_tuple_mark_nil(Ndbtuple *t, int is_nil);
 int tab_row_is_nil(Tab *t, TabRow *r);
 int tab_ensure_nil_row(Tab *t);
 int tab_rowmap_delete(Tab *t, TabRow *r);
@@ -121,6 +132,18 @@ void tab_clearerror(void);
 /* Internal helper: look up a schema attribute on column `col_idx`.
  * Returns nil if not present. */
 const char *tab_col_attr_internal(Tab *t, int col_idx, const char *key);
+
+/* Plain-text cell wire codec.  Native ndb quoting cannot represent
+ * embedded double quotes or newlines, so row cells that need more than
+ * ndb can express are carried under a libtab-owned base64 tag. */
+int tab_text_decode_tuple(Ndbtuple *t);
+int tab_text_needs_encoding(const char *val);
+int tab_text_needs_quote(const char *val);
+char *tab_text_wire_encode(const char *val);
+
+typedef int (*TabEmitFn)(void *arg, const char *p, int n);
+int tab_emit_schema(TabSchema *schema, TabEmitFn emit, void *arg);
+int tab_emit_row(Ndbtuple *chain, TabEmitFn emit, void *arg);
 
 /* Serialise the in-memory Tab to ndb-shaped text.  Returns a malloc'd
  * NUL-terminated buffer; *outlen receives the length excluding the

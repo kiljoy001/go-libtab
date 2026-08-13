@@ -232,8 +232,23 @@ validate_row(Tab *t, Ndbtuple *entry)
 				t->nrows, tp->attr);
 			return -1;
 		}
-		if(t->schema.cols[idx].type != nil && tp->val != nil &&
-		   tp->val[0] != '\0' &&
+		if(t->schema.cols[idx].type == nil){
+			if(tab_text_decode_tuple(tp) < 0){
+				char err[256];
+				snprint(err, sizeof err, "%s", tab_lasterror());
+				tab_seterror("tab_open: row %d column %q: %s",
+					t->nrows, t->schema.cols[idx].name,
+					err);
+				return -1;
+			}
+			continue;
+		}
+		if(strcmp(tp->val, "nil") == 0){
+			tab_tuple_mark_nil(tp, 1);
+			continue;
+		}
+		tab_tuple_mark_nil(tp, 0);
+		if(tp->val != nil && tp->val[0] != '\0' &&
 		   !tab_cell_has_tag(tp->val, t->schema.cols[idx].type)){
 			tab_seterror("tab_open: row %d column %q missing %q "
 				"tag (got %q)", t->nrows,

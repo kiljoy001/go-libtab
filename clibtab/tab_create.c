@@ -59,6 +59,7 @@ tab_nil_chain(Tab *t)
 	head = ndbnew(t->schema.cols[0].name, "nil");
 	if(head == nil)
 		return nil;
+	tab_tuple_mark_nil(head, 1);
 	last = head;
 	for(i = 1; i < t->schema.ncols; i++){
 		nt = ndbnew(t->schema.cols[i].name, "nil");
@@ -66,6 +67,7 @@ tab_nil_chain(Tab *t)
 			ndbfree(head);
 			return nil;
 		}
+		tab_tuple_mark_nil(nt, 1);
 		last->entry = nt;
 		last = nt;
 	}
@@ -258,7 +260,7 @@ TabRow *
 tab_add_row(Tab *t, const char *head_attr, const char *head_val)
 {
 	Ndbtuple *chain;
-	int ins, i;
+	int ins;
 	TabRow *r, *dup;
 	TabCol *schema_col;
 
@@ -267,9 +269,8 @@ tab_add_row(Tab *t, const char *head_attr, const char *head_val)
 		tab_seterror("tab_add_row: nil argument");
 		return nil;
 	}
-	if(head_attr[0] == '\0' || head_val[0] == '\0' ||
-	   strcmp(head_val, "nil") == 0){
-		tab_seterror("tab_add_row: empty or reserved row name");
+	if(head_attr[0] == '\0' || head_val[0] == '\0'){
+		tab_seterror("tab_add_row: empty row name");
 		return nil;
 	}
 	schema_col = find_col(t, head_attr);
@@ -319,14 +320,16 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 	char *saved_inline, *saved_heap;
 	const char *store;
 	TabCol *schema_col;
-	int rh;
+	ulong saved_ptr;
+	int rh, store_nil;
 
 	tab_clearerror();
 	if(t == nil || r == nil || col == nil){
 		tab_seterror("tab_set: nil argument");
 		return -1;
 	}
-	store = value != nil ? value : "nil";
+	store_nil = value == nil;
+	store = store_nil ? "nil" : value;
 	schema_col = find_col(t, col);
 	if(schema_col == nil){
 		tab_seterror("tab_set: column %q not in schema", col);
@@ -338,8 +341,8 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 		return -1;
 	}
 	if(t->schema.ncols > 0 && strcmp(col, t->schema.cols[0].name) == 0 &&
-	   (store[0] == '\0' || strcmp(store, "nil") == 0)){
-		tab_seterror("tab_set: empty or reserved row name");
+	   (store_nil || store[0] == '\0')){
+		tab_seterror("tab_set: empty row name");
 		return -1;
 	}
 
@@ -364,6 +367,7 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 			tab_seterror("tab_set: ndbnew failed");
 			return -1;
 		}
+		tab_tuple_mark_nil(newtup, store_nil);
 		if(last == nil){
 			/* Should never happen — r->chain is always non-nil. */
 			ndbfree(newtup);
@@ -386,6 +390,7 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 	 * Mirrors mutate_cell in tab_hashed.c and tab_signed.c. */
 	saved_inline = nil;
 	saved_heap = nil;
+	saved_ptr = tup->ptr;
 	if(tup->val == tup->valbuf){
 		saved_inline = strdup(tup->valbuf);
 		if(saved_inline == nil){
@@ -397,6 +402,7 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 		tup->val = tup->valbuf;
 	}
 	ndbsetval(tup, (char *)store, strlen(store));
+	tab_tuple_mark_nil(tup, store_nil);
 	rh = tab_rowmap_rehash_row(t, r);
 	if(rh == 0){
 		t->dirty = 1;
@@ -413,6 +419,7 @@ tab_set(Tab *t, TabRow *r, const char *col, const char *value)
 		ndbsetval(tup, saved_inline, strlen(saved_inline));
 		free(saved_inline);
 	}
+	tup->ptr = saved_ptr;
 	return -1;
 }
 
@@ -472,8 +479,10 @@ tab_remove_row(Tab *t, TabRow *r)
 	}
 	if(tab_ensure_nil_row(t) < 0)
 		return -1;
-	for(p = r->chain; p != nil; p = p->entry)
+	for(p = r->chain; p != nil; p = p->entry){
 		ndbsetval(p, "nil", 3);
+		tab_tuple_mark_nil(p, 1);
+	}
 	if(!tab_row_is_nil(t, r)){
 		tab_seterror("tab_remove_row: row did not collapse to nil");
 		return -1;
